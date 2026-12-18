@@ -34,3 +34,8 @@ desktop.ini
 # Temporary files
 *.tmp
 *.bak
+
+# Runtime database
+data/*.db
+data/*.sqlite
+data/*.sqlite3
