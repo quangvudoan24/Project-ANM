@@ -3,7 +3,7 @@
 Project ANM - Flask Application
 Responsible: Quang Vu
 """
-
+from src.server.alert_store import initialize_alert_store
 from flask import Flask, jsonify, Response
 from prometheus_client import (
     CollectorRegistry,
@@ -33,6 +33,7 @@ def create_app():
     
     # Initialize SQLite metrics storage
     initialize_store()
+    initialize_alert_store()
 
     app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
     app.config["JSON_SORT_KEYS"] = False

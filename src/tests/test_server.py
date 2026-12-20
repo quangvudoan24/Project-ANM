@@ -50,6 +50,19 @@ def valid_metrics():
         "request_rate": 150,
     }
 
+@pytest.fixture
+def valid_alert():
+    """Return a valid security alert payload."""
+
+    return {
+        "alert_id": "TEST-ALERT-001",
+        "timestamp": "2026-12-19T14:23:41+00:00",
+        "severity": "WARNING",
+        "type": "HIGH_CPU",
+        "message": "CPU usage exceeded warning threshold",
+        "source": "TEST-CLIENT-01",
+    }
+
 
 def test_health_endpoint(client):
     response = client.get("/health")
@@ -151,3 +164,100 @@ def test_prometheus_metrics_endpoint(client, valid_metrics):
     assert response.status_code == 200
     assert b"anm_cpu_usage_percent 45.5" in response.data
     assert b"anm_ram_usage_percent 60.2" in response.data
+
+
+def test_receive_valid_alert(client, valid_alert):
+    response = client.post("/api/alerts", json=valid_alert)
+
+    assert response.status_code == 201
+    assert response.json["success"] is True
+    assert response.json["record_id"] == 1
+
+
+def test_receive_invalid_alert(client):
+    response = client.post(
+        "/api/alerts",
+        json={"alert_id": "INVALID-001"},
+    )
+
+    assert response.status_code == 400
+    assert response.json["success"] is False
+
+
+def test_receive_alert_without_json(client):
+    response = client.post(
+        "/api/alerts",
+        data="invalid data",
+        content_type="text/plain",
+    )
+
+    assert response.status_code == 400
+
+
+def test_receive_duplicate_alert(client, valid_alert):
+    first_response = client.post(
+        "/api/alerts",
+        json=valid_alert,
+    )
+
+    second_response = client.post(
+        "/api/alerts",
+        json=valid_alert,
+    )
+
+    assert first_response.status_code == 201
+    assert second_response.status_code == 409
+    assert second_response.json["success"] is False
+
+
+def test_alert_history_endpoint(client, valid_alert):
+    client.post("/api/alerts", json=valid_alert)
+
+    response = client.get("/api/alerts?limit=10")
+
+    assert response.status_code == 200
+    assert response.json["success"] is True
+    assert response.json["count"] == 1
+    assert response.json["data"][0]["alert_id"] == "TEST-ALERT-001"
+
+
+def test_latest_alert_endpoint(client, valid_alert):
+    client.post("/api/alerts", json=valid_alert)
+
+    response = client.get("/api/alerts/latest")
+
+    assert response.status_code == 200
+    assert response.json["success"] is True
+    assert response.json["data"]["alert_id"] == "TEST-ALERT-001"
+
+
+def test_latest_alert_when_empty(client):
+    response = client.get("/api/alerts/latest")
+
+    assert response.status_code == 404
+
+
+def test_alert_detail_endpoint(client, valid_alert):
+    client.post("/api/alerts", json=valid_alert)
+
+    response = client.get("/api/alerts/TEST-ALERT-001")
+
+    assert response.status_code == 200
+    assert response.json["success"] is True
+    assert response.json["data"]["alert_id"] == "TEST-ALERT-001"
+
+
+def test_alert_detail_not_found(client):
+    response = client.get("/api/alerts/UNKNOWN-ALERT")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "limit",
+    ["abc", "0", "-1", "1001"],
+)
+def test_alert_history_invalid_limit(client, limit):
+    response = client.get(f"/api/alerts?limit={limit}")
+
+    assert response.status_code == 400
