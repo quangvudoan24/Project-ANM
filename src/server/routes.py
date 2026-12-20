@@ -4,6 +4,16 @@ Project ANM - Server REST API Routes
 Responsible: Quang Vu
 """
 
+import sqlite3
+
+from src.common.alert_schema import validate_alert
+from src.server.alert_store import (
+    save_alert,
+    get_alert,
+    get_latest_alert,
+    get_alerts,
+)
+
 from flask import Blueprint, jsonify, request
 
 from src.common.metrics_schema import validate_metrics
@@ -142,3 +152,99 @@ def metrics_history():
         return jsonify({
             "error": "Failed to retrieve metrics"
         }), 500
+
+@api_bp.route("/alerts", methods=["POST"])
+def receive_alert():
+    """Receive and store a security alert."""
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "success": False,
+            "error": "Request body must be a JSON object."
+        }), 400
+
+    is_valid, error = validate_alert(data)
+
+    if not is_valid:
+        return jsonify({
+            "success": False,
+            "error": error
+        }), 400
+
+    try:
+        record_id = save_alert(data)
+
+        return jsonify({
+            "success": True,
+            "message": "Alert received successfully.",
+            "record_id": record_id
+        }), 201
+
+    except sqlite3.IntegrityError:
+        return jsonify({
+            "success": False,
+            "error": "Alert ID already exists."
+        }), 409
+
+
+@api_bp.route("/alerts", methods=["GET"])
+def list_alerts():
+    """Retrieve alert history."""
+
+    try:
+        limit = int(request.args.get("limit", 100))
+
+        if not 1 <= limit <= 1000:
+            raise ValueError
+
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "error": "Limit must be between 1 and 1000."
+        }), 400
+
+    alerts = get_alerts(limit)
+
+    return jsonify({
+        "success": True,
+        "count": len(alerts),
+        "data": alerts
+    }), 200
+
+
+@api_bp.route("/alerts/latest", methods=["GET"])
+def latest_alert():
+    """Retrieve the latest alert."""
+
+    alert = get_latest_alert()
+
+    if alert is None:
+        return jsonify({
+            "success": False,
+            "error": "No alerts found."
+        }), 404
+
+    return jsonify({
+        "success": True,
+        "data": alert
+    }), 200
+
+
+@api_bp.route("/alerts/<string:alert_id>", methods=["GET"])
+def alert_detail(alert_id):
+    """Retrieve an alert by ID."""
+
+    alert = get_alert(alert_id)
+
+    if alert is None:
+        return jsonify({
+            "success": False,
+            "error": "Alert not found."
+        }), 404
+
+    return jsonify({
+        "success": True,
+        "data": alert
+    }), 200
