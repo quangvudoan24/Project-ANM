@@ -1,9 +1,8 @@
 """
-Project ANM - DoS Detector & Alert Generator
+Project ANM - DoS Detector & Alert Generator (Week 2 - Enhanced)
 Responsible: Duc Hoa
 
-Detects DoS patterns from analysis results and generates
-standardized alerts conforming to alert_schema.py.
+Generates standardized alerts (INFO, WARNING, CRITICAL) conforming to alert_schema.py.
 """
 
 from datetime import datetime, timezone
@@ -17,6 +16,7 @@ from src.common.constants import (
     ALERT_TYPE,
     ALERT_MESSAGE,
     ALERT_SOURCE,
+    SEVERITY_INFO,
     SEVERITY_CRITICAL,
 )
 from src.detection.analyzer import analyze_metrics
@@ -25,7 +25,7 @@ DETECTION_SOURCE = "detection"
 
 
 def _build_alert(severity, alert_type, message):
-    """Tạo một bản ghi cảnh báo đúng chuẩn schema chung."""
+    """Tạo bản ghi Alert đúng chuẩn alert_schema.py và kiểm tra hợp lệ."""
     alert = {
         ALERT_ID: f"ALERT-{uuid.uuid4().hex[:6].upper()}",
         ALERT_TIMESTAMP: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -44,56 +44,49 @@ def _build_alert(severity, alert_type, message):
 
 def detect_dos(metrics_data):
     """
-    Chạy quy trình phát hiện DoS và trả về danh sách cảnh báo chuẩn.
-
-    Args:
-        metrics_data (dict): Dữ liệu metrics từ module Monitoring.
+    Phân tích metrics, nhận diện dấu hiệu DoS và tạo danh sách Alert theo mức độ.
 
     Returns:
-        dict: Gồm trạng thái phát hiện DoS và danh sách alerts.
+        dict: Gồm overall_severity, is_dos_suspected và danh sách alerts.
     """
     analysis = analyze_metrics(metrics_data)
     alerts = []
 
-    # 1. Tạo cảnh báo cho từng chỉ số vượt ngưỡng
-    for anomaly in analysis["anomalies"]:
+    # Trường hợp hệ thống hoàn toàn bình thường -> tạo 1 alert mức INFO
+    if not analysis["anomalies"]:
         alerts.append(
             _build_alert(
-                severity=anomaly["severity"],
-                alert_type=anomaly["type"],
-                message=anomaly["message"],
+                severity=SEVERITY_INFO,
+                alert_type="SYSTEM_NORMAL",
+                message="All traffic and system resource metrics are within normal thresholds",
             )
         )
+    else:
+        # Tạo alert chi tiết cho từng chỉ số vượt ngưỡng (INFO / WARNING / CRITICAL)
+        for anomaly in analysis["anomalies"]:
+            alerts.append(
+                _build_alert(
+                    severity=anomaly["severity"],
+                    alert_type=anomaly["type"],
+                    message=anomaly["message"],
+                )
+            )
 
-    # 2. Nếu có >= 2 chỉ số CRITICAL -> Tạo thêm cảnh báo tổng hợp DoS
+    # Nếu phát hiện dấu hiệu DoS -> tạo thêm alert tổng hợp mức CRITICAL
     if analysis["is_dos_suspected"]:
-        triggered = ", ".join(a["metric"] for a in analysis["anomalies"])
+        triggered = ", ".join(
+            f"{a['metric']}={a['value']}{a['unit']}" for a in analysis["anomalies"]
+        )
         alerts.append(
             _build_alert(
                 severity=SEVERITY_CRITICAL,
                 alert_type="DOS_ATTACK_SUSPECTED",
-                message=f"Potential DoS detected based on multiple anomalies: {triggered}",
+                message=f"Potential DoS attack detected. Triggered metrics: {triggered}",
             )
         )
 
     return {
+        "overall_severity": analysis["overall_severity"],
         "is_dos_suspected": analysis["is_dos_suspected"],
         "alerts": alerts,
     }
-
-
-if __name__ == "__main__":
-    # Kiểm thử nhanh luồng Detection bằng dữ liệu mẫu mô phỏng quá tải
-    sample_metrics = {
-        "timestamp": "2026-12-21T05:30:00Z",
-        "cpu_usage": 92.5,
-        "ram_usage": 68.0,
-        "network_in": 12_000_000,
-        "network_out": 850_000,
-        "request_rate": 220,
-    }
-
-    result = detect_dos(sample_metrics)
-    print(f"DoS Suspected: {result['is_dos_suspected']}")
-    for item in result["alerts"]:
-        print(item)
