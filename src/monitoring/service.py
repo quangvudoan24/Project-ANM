@@ -10,14 +10,26 @@ from src.monitoring.collector import SystemCollector
 from src.monitoring.metrics import create_metrics
 
 SERVER_URL = "http://127.0.0.1:5000/api/metrics"
+REQUEST_COUNT_URL = "http://127.0.0.1:5000/api/request-count"
+COLLECTION_INTERVAL = 5
 
 class MonitoringService:
+
     def __init__(self):
         self.collector = SystemCollector()
 
+    def get_total_requests(self):
+        """Get cumulative HTTP request count from Flask Server."""
+        response = requests.get(
+            REQUEST_COUNT_URL,
+            timeout=5
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data["total_requests"]
+
     def collect_metrics(self, request_rate):
         system_data = self.collector.collect_system_metrics()
-
         return create_metrics(
             cpu_usage=system_data["cpu_usage"],
             ram_usage=system_data["ram_usage"],
@@ -35,27 +47,22 @@ class MonitoringService:
             )
 
             if response.status_code in (200, 201):
-                print("\n[SUCCESS] Metrics sent successfully")
-                print("Server response:")
-                print(json.dumps(
-                    response.json(),
-                    indent=4,
-                    ensure_ascii=False
-                ))
+                print("[SUCCESS] Metrics sent successfully")
                 return True
-
             print("[ERROR] Server rejected metrics")
             print("HTTP Status:", response.status_code)
             print("Response:", response.text)
             return False
-
         except requests.RequestException as error:
             print("[ERROR] Cannot connect to Flask Server:", error)
             return False
 
-    def run_once(self, request_rate):
+    def run_once(self):
+        total_requests = self.get_total_requests()
+        request_rate = self.collector.get_request_rate(
+            total_requests
+        )
         metrics = self.collect_metrics(request_rate)
-
         print("\n========== COLLECTED SYSTEM METRICS ==========")
         print(json.dumps(
             metrics,
@@ -63,37 +70,24 @@ class MonitoringService:
             ensure_ascii=False
         ))
         print("==============================================")
-
         return self.send_metrics(metrics)
 
-    def run_forever(self, request_rate_provider, interval=5):
+    def run_forever(self):
         print("Project ANM - Monitoring Service started")
-
+        print("Collection interval:", COLLECTION_INTERVAL, "seconds")
         while True:
+            start_time = time.monotonic()
             try:
-                request_rate = request_rate_provider()
-                self.run_once(request_rate)
-
+                self.run_once()
             except Exception as error:
                 print("[ERROR] Monitoring failed:", error)
-
-            time.sleep(interval)
-
+            elapsed = time.monotonic() - start_time
+            sleep_time = max(0, COLLECTION_INTERVAL - elapsed)
+            time.sleep(sleep_time)
 
 if __name__ == "__main__":
     service = MonitoringService()
-
-    # Temporary test value.
-    # Replace with the real Request Rate source after integration.
-    test_request_rate = 0
-
-    print("Starting Monitoring Service...")
-    print("Collecting CPU, RAM and Network usage.")
-
     try:
-        while True:
-            service.run_once(test_request_rate)
-            time.sleep(5)
-
+        service.run_forever()
     except KeyboardInterrupt:
         print("\nMonitoring Service stopped.")
