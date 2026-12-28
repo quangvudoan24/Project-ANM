@@ -1,10 +1,10 @@
-
+﻿
 """
 Project ANM - Flask Application
 Responsible: Quang Vu
 """
 from src.server.alert_store import initialize_alert_store
-from flask import Flask, jsonify, Response
+from flask import Flask, jsonify, Response, request
 from prometheus_client import (
     CollectorRegistry,
     Gauge,
@@ -30,6 +30,22 @@ def create_app():
     """Create and configure the Flask application."""
 
     app = Flask(__name__)
+        # HTTP request counter
+    app.config["TOTAL_REQUESTS"] = 0
+
+    EXCLUDED_PATHS = {
+        "/api/request-count",
+        "/metrics",
+        "/health",
+        "/api/health",
+    }
+
+    @app.before_request
+    def count_requests():
+        """Count incoming HTTP requests, excluding internal endpoints."""
+
+        if request.path not in EXCLUDED_PATHS:
+            app.config["TOTAL_REQUESTS"] += 1
     
     # Initialize SQLite metrics storage
     initialize_store()
@@ -110,6 +126,12 @@ def create_app():
             "version": APP_VERSION,
         }), 200
 
+    # Request count API for Monitoring module
+    @app.route("/api/request-count", methods=["GET"])
+    def get_request_count():
+        return jsonify({
+            "total_requests": app.config["TOTAL_REQUESTS"]
+        }), 200
     return app
 
 

@@ -17,6 +17,7 @@ from src.server.alert_store import (
 from flask import Blueprint, jsonify, request
 
 from src.common.metrics_schema import validate_metrics
+from src.detection.detector import detect_dos
 from src.server.metrics_store import (
     save_metrics,
     get_latest_metrics,
@@ -45,9 +46,10 @@ def system_status():
     }), 200
 
 
+
 @api_bp.route("/metrics", methods=["POST"])
 def receive_metrics():
-    """Receive and store metrics from Monitoring."""
+    """Receive, store metrics and process detection alerts."""
 
     if not request.is_json:
         return jsonify({
@@ -70,12 +72,38 @@ def receive_metrics():
         }), 400
 
     try:
+        # 1. Store validated metrics
         record_id = save_metrics(data)
+
+        # 2. Analyze metrics using Detection module
+        detection_result = detect_dos(data)
+
+        # 3. Store generated alerts
+        saved_alerts = []
+
+        for alert in detection_result["alerts"]:
+            try:
+                alert_record_id = save_alert(alert)
+                saved_alerts.append({
+                    "alert_id": alert["alert_id"],
+                    "record_id": alert_record_id,
+                    "type": alert["type"],
+                    "severity": alert["severity"],
+                })
+            except sqlite3.IntegrityError:
+                # Ignore an alert whose ID already exists.
+                continue
 
         return jsonify({
             "status": "success",
-            "message": "Metrics received successfully",
+            "message": "Metrics received and analyzed successfully",
             "record_id": record_id,
+            "detection": {
+                "is_dos_suspected": detection_result["is_dos_suspected"],
+                "alerts_generated": len(detection_result["alerts"]),
+                "alerts_saved": len(saved_alerts),
+                "alerts": saved_alerts,
+            },
         }), 201
 
     except (ValueError, TypeError):
@@ -85,33 +113,32 @@ def receive_metrics():
 
     except Exception:
         return jsonify({
-            "error": "Failed to store metrics"
+            "error": "Failed to process metrics"
         }), 500
-
 
 @api_bp.route("/metrics/latest", methods=["GET"])
 def latest_metrics():
-    """Return the latest received metrics."""
+    """Retrieve the latest metrics record."""
 
     try:
         data = get_latest_metrics()
 
         if data is None:
             return jsonify({
-                "message": "No metrics available"
+                "success": False,
+                "error": "No metrics found."
             }), 404
 
         return jsonify({
-            "status": "success",
-            "data": data,
+            "success": True,
+            "data": data
         }), 200
 
     except Exception:
         return jsonify({
-            "error": "Failed to retrieve metrics"
+            "success": False,
+            "error": "Failed to retrieve latest metrics."
         }), 500
-
-
 
 @api_bp.route("/metrics", methods=["GET"])
 def metrics_history():
