@@ -389,3 +389,142 @@ The following infrastructure and server components have been implemented and tes
 Monitoring, Detection, and Mitigation integration must be verified separately with their respective module owners.
 
 Metrics currently used for infrastructure verification may include test data and should not be interpreted as live hardware measurements unless supplied by the actual Monitoring module.
+
+---
+
+## 11. Kiến trúc tích hợp cuối cùng (Tuần 5)
+
+Phần này mô tả kiến trúc và trạng thái tích hợp thực tế của Project ANM sau giai đoạn kiểm thử và tích hợp cuối cùng.
+
+### 11.1. Sơ đồ kiến trúc hệ thống sau tích hợp
+```text
+Monitoring Module
+    |
+    | POST /api/metrics
+    v
+Flask Server
+    |-- Kiểm tra dữ liệu Metrics
+    |-- Lưu Metrics vào SQLite Metrics Store
+    |-- Gọi detect_dos()
+    |       |
+    |       v
+    |   Detection Module
+    |       |
+    |       | Tạo Alert
+    |       v
+    |   SQLite Alert Store
+    |
+    | GET /metrics
+    v
+Prometheus
+    |
+    v
+Grafana Dashboard
+
+Client
+    |
+    v
+Nginx Reverse Proxy
+    |
+    | Rate Limiting
+    v
+Flask Server
+```
+
+### 11.2. Luồng xử lý dữ liệu
+
+1. Monitoring thu thập các thông số CPU, RAM, Network và Request Rate.
+2. Monitoring gửi dữ liệu đến Flask thông qua API POST /api/metrics.
+3. Flask kiểm tra tính hợp lệ của dữ liệu thông qua Common Schema.
+4. Dữ liệu Metrics được lưu vào SQLite Metrics Store.
+5. Flask gọi hàm detect_dos() để chuyển dữ liệu đến Detection Module.
+6. Detection phân tích dữ liệu và tạo các cảnh báo tương ứng.
+7. Flask tiếp nhận và lưu Alert vào SQLite Alert Store.
+8. Prometheus thu thập các chỉ số từ endpoint /metrics.
+9. Grafana truy vấn Prometheus và hiển thị dữ liệu trên Dashboard.
+
+### 11.3. Cơ chế phát hiện DoS
+
+Detection Module sử dụng phương pháp phát hiện dựa trên ngưỡng (Rule-based Detection).
+
+| Chỉ số | INFO | WARNING | CRITICAL |
+|---|---:|---:|---:|
+| Request Rate (req/s) | 60 | 100 | 150 |
+| CPU Usage (%) | 50 | 70 | 85 |
+| RAM Usage (%) | 60 | 75 | 90 |
+| Network In (B/s) | 2.000.000 | 5.000.000 | 10.000.000 |
+| Network Out (B/s) | 2.000.000 | 5.000.000 | 10.000.000 |
+
+Điều kiện nghi ngờ DoS:
+
+- Request Rate đạt mức CRITICAL và có ít nhất một chỉ số tài nguyên đạt WARNING hoặc CRITICAL.
+- Hoặc có ít nhất hai chỉ số được phân tích đạt mức CRITICAL.
+
+Khi phát hiện dấu hiệu DoS, hệ thống tạo cảnh báo tổng hợp DOS_ATTACK_SUSPECTED với mức độ CRITICAL.
+
+### 11.4. Cơ chế bảo vệ Nginx
+
+Nginx được cấu hình làm Reverse Proxy và áp dụng Rate Limiting để hạn chế lượng yêu cầu từ cùng một địa chỉ IP.
+
+Các thông số cấu hình:
+
+- Giới hạn tốc độ: 10 request/giây/IP.
+- Burst: 20 request.
+- Giới hạn kết nối đồng thời: 20 kết nối/IP.
+- Khi vượt giới hạn, Nginx trả về HTTP 429.
+- Cổng truy cập từ máy host: 8080.
+- Flask backend: host.docker.internal:5000.
+
+Lưu ý: Rate Limiting của Nginx hiện hoạt động theo cấu hình độc lập. Chưa xác nhận có cơ chế tự động nhận cảnh báo từ Detection để thay đổi chính sách Nginx.
+
+### 11.5. Tích hợp Prometheus và Grafana
+
+Prometheus thu thập dữ liệu từ Flask thông qua endpoint /metrics, với chu kỳ 5 giây.
+
+Grafana sử dụng datasource Project-ANM-Prometheus để hiển thị các thông số:
+
+1. CPU Usage.
+2. RAM Usage.
+3. Network Incoming.
+4. Network Outgoing.
+5. Request Rate.
+
+Các biểu đồ sử dụng dữ liệu được Prometheus thu thập từ endpoint của Flask.
+
+### 11.6. Trạng thái triển khai các module
+
+| Thành phần | Trạng thái |
+|---|---|
+| Flask Server | Đã triển khai và kiểm thử |
+| Common Schema | Đã tích hợp |
+| SQLite Metrics Store | Đã triển khai |
+| SQLite Alert Store | Đã triển khai |
+| Monitoring | Đã tích hợp luồng nhận Metrics |
+| Detection | Đã tích hợp vào Flask |
+| Nginx Rate Limiting | Đã cấu hình và kiểm thử |
+| Prometheus | Đã kết nối và thu thập Metrics |
+| Grafana | Đã cấu hình Dashboard |
+| Python Mitigation Module | Chưa có logic triển khai |
+| Tự động kích hoạt Mitigation từ Detection | Chưa triển khai/xác nhận |
+
+### 11.7. Kết quả kiểm tra tích hợp
+
+Các kết quả kiểm tra đã thực hiện:
+
+- Flask Health API trả về HTTP 200.
+- Nginx Health Check trả về HTTP 200.
+- Nginx chuyển tiếp yêu cầu đến Flask thành công.
+- Cấu hình Nginx vượt qua kiểm tra cú pháp nginx -t.
+- Prometheus xác nhận target Flask ở trạng thái UP.
+- Các chỉ số CPU, RAM, Network và Request Rate đã xuất hiện trên Prometheus.
+- Grafana hiển thị dữ liệu trên 5 biểu đồ giám sát.
+- Các bài kiểm thử hiệu năng và ổn định trong Tuần 4 đã hoàn thành theo kết quả ghi nhận.
+
+### 11.8. Hạn chế và hướng phát triển
+
+- Python Mitigation Module hiện chưa có logic xử lý hoàn chỉnh.
+- Chưa có cơ chế tự động điều khiển chính sách Nginx dựa trên cảnh báo Detection.
+- Cần tiếp tục kiểm thử luồng Detection và Mitigation ở mức tích hợp nếu nhóm bổ sung triển khai Mitigation.
+- Dữ liệu dùng trong kiểm thử cần được phân biệt với dữ liệu giám sát trực tiếp từ hệ thống thực tế.
+
+Những nội dung trên phản ánh đúng phạm vi triển khai và kết quả kiểm thử hiện tại của Project ANM.
