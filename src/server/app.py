@@ -30,7 +30,7 @@ def create_app():
     """Create and configure the Flask application."""
 
     app = Flask(__name__)
-        # HTTP request counter
+    # HTTP request counter
     app.config["TOTAL_REQUESTS"] = 0
 
     EXCLUDED_PATHS = {
