@@ -13,20 +13,32 @@ SERVER_URL = "http://127.0.0.1:5000/api/metrics"
 REQUEST_COUNT_URL = "http://127.0.0.1:5000/api/request-count"
 COLLECTION_INTERVAL = 5
 
-class MonitoringService:
 
+class MonitoringService:
     def __init__(self):
         self.collector = SystemCollector()
+        self.connection_status = "UNKNOWN"
+
+    def check_connection(self, connected):
+        status = "CONNECTED" if connected else "DISCONNECTED"
+        if self.connection_status != status:
+            self.connection_status = status
+            print(f"[CONNECTION] {status}")
 
     def get_total_requests(self):
         """Get cumulative HTTP request count from Flask Server."""
-        response = requests.get(
-            REQUEST_COUNT_URL,
-            timeout=5
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data["total_requests"]
+        try:
+            response = requests.get(
+                REQUEST_COUNT_URL,
+                timeout=5
+            )
+            response.raise_for_status()
+            self.check_connection(True)
+            data = response.json()
+            return data["total_requests"]
+        except requests.RequestException:
+            self.check_connection(False)
+            raise
 
     def collect_metrics(self, request_rate):
         system_data = self.collector.collect_system_metrics()
@@ -45,8 +57,9 @@ class MonitoringService:
                 json=metrics,
                 timeout=5
             )
-
+            response.raise_for_status()
             if response.status_code in (200, 201):
+                self.check_connection(True)
                 print("[SUCCESS] Metrics sent successfully")
                 return True
             print("[ERROR] Server rejected metrics")
@@ -54,6 +67,7 @@ class MonitoringService:
             print("Response:", response.text)
             return False
         except requests.RequestException as error:
+            self.check_connection(False)
             print("[ERROR] Cannot connect to Flask Server:", error)
             return False
 
