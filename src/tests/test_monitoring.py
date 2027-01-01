@@ -6,10 +6,13 @@ Responsible: Thuy Vy
 import math
 import time
 from datetime import datetime
+from unittest.mock import Mock, patch
 import pytest
+from requests.exceptions import ConnectionError
 from src.monitoring.collector import SystemCollector
 from src.monitoring.metrics import create_metrics
 from src.common.metrics_schema import validate_metrics
+from src.monitoring.service import MonitoringService
 
 def test_cpu_usage():
     collector = SystemCollector()
@@ -43,7 +46,6 @@ def test_create_metrics():
         network_out=850.0,
         request_rate=0.0
     )
-
     expected_fields = {
         "timestamp",
         "cpu_usage",
@@ -78,7 +80,6 @@ def test_create_metrics():
     ("network_in", float("-inf")),
 ])
 def test_invalid_metrics(field, value):
-
     data = {
         "cpu_usage": 45.0,
         "ram_usage": 60.0,
@@ -86,7 +87,6 @@ def test_invalid_metrics(field, value):
         "network_out": 100.0,
         "request_rate": 0.0
     }
-
     data[field] = value
     with pytest.raises(ValueError):
         create_metrics(**data)
@@ -102,6 +102,16 @@ def test_metrics_schema():
     is_valid, error = validate_metrics(metrics)
     assert is_valid is True
     assert error is None
+
+def test_invalid_boolean_metrics():
+    with pytest.raises(ValueError):
+        create_metrics(
+            cpu_usage=True,
+            ram_usage=60,
+            network_in=100,
+            network_out=100,
+            request_rate=0
+        )
 
 def test_collection_stability():
     collector = SystemCollector()
@@ -119,7 +129,6 @@ def test_collection_stability():
         assert is_valid, error
         records.append(metrics)
         time.sleep(1)
-
     assert len(records) == 5
 
     for record in records:
@@ -128,13 +137,53 @@ def test_collection_stability():
         assert record["network_in"] >= 0
         assert record["network_out"] >= 0
 
-def test_invalid_boolean_metrics():
+def test_send_metrics_success():
+    service = MonitoringService()
+    mock_response = Mock()
+    mock_response.status_code = 200
+    mock_response.raise_for_status.return_value = None
+    with patch(
+        "src.monitoring.service.requests.post",
+        return_value=mock_response
+    ):
+        result = service.send_metrics({"cpu_usage": 45.0})
+    assert result is True
+    assert service.connection_status == "CONNECTED"
 
-    with pytest.raises(ValueError):
-        create_metrics(
-            cpu_usage=True,
-            ram_usage=60,
-            network_in=100,
-            network_out=100,
-            request_rate=0
-        )
+def test_detect_server_disconnection():
+    service = MonitoringService()
+    with patch(
+        "src.monitoring.service.requests.get",
+        side_effect=ConnectionError("Server unavailable")
+    ):
+        with pytest.raises(ConnectionError):
+            service.get_total_requests()
+    assert service.connection_status == "DISCONNECTED"
+
+def test_send_metrics_failure():
+    service = MonitoringService()
+    with patch(
+        "src.monitoring.service.requests.post",
+        side_effect=ConnectionError("Server unavailable")
+    ):
+        result = service.send_metrics({"cpu_usage": 45.0})
+    assert result is False
+    assert service.connection_status == "DISCONNECTED"
+
+def test_connection_recovery():
+    service = MonitoringService()
+    mock_response = Mock()
+    mock_response.status_code = 200
+    mock_response.raise_for_status.return_value = None
+    with patch(
+        "src.monitoring.service.requests.post",
+        side_effect=[
+            ConnectionError("Server unavailable"),
+            mock_response
+        ]
+    ):
+        first_result = service.send_metrics({"cpu_usage": 45.0})
+        second_result = service.send_metrics({"cpu_usage": 45.0})
+    assert first_result is False
+    assert second_result is True
+    assert service.connection_status == "CONNECTED"
