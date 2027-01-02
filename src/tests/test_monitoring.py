@@ -5,6 +5,7 @@ Responsible: Thuy Vy
 
 import math
 import time
+import statistics
 from datetime import datetime
 from unittest.mock import Mock, patch
 import pytest
@@ -54,7 +55,6 @@ def test_create_metrics():
         "network_out",
         "request_rate"
     }
-
     assert set(metrics.keys()) == expected_fields
     assert metrics["cpu_usage"] == 45.5
     assert metrics["ram_usage"] == 60.2
@@ -130,12 +130,47 @@ def test_collection_stability():
         records.append(metrics)
         time.sleep(1)
     assert len(records) == 5
-
     for record in records:
         assert 0 <= record["cpu_usage"] <= 100
         assert 0 <= record["ram_usage"] <= 100
         assert record["network_in"] >= 0
         assert record["network_out"] >= 0
+
+def test_collection_latency():
+    collector = SystemCollector()
+    times = []
+    for _ in range(30):
+        start = time.perf_counter()
+        metrics = collector.collect_system_metrics()
+        elapsed = (time.perf_counter() - start) * 1000
+        assert metrics is not None
+        times.append(elapsed)
+    print(f"\nAverage collection latency: {statistics.mean(times):.2f} ms")
+    print(f"Minimum: {min(times):.2f} ms")
+    print(f"Maximum: {max(times):.2f} ms")
+
+def test_metrics_sending_latency():
+    collector = SystemCollector()
+    service = MonitoringService()
+    times = []
+    for _ in range(30):
+        data = collector.collect_system_metrics()
+        metrics = create_metrics(
+            cpu_usage=data["cpu_usage"],
+            ram_usage=data["ram_usage"],
+            network_in=data["network_in"],
+            network_out=data["network_out"],
+            request_rate=0.0
+        )
+        start = time.perf_counter()
+        result = service.send_metrics(metrics)
+        elapsed = (time.perf_counter() - start) * 1000
+        if result:
+            times.append(elapsed)
+    assert times, "No successful metrics requests"
+    print(f"\nAverage sending latency: {statistics.mean(times):.2f} ms")
+    print(f"Minimum: {min(times):.2f} ms")
+    print(f"Maximum: {max(times):.2f} ms")
 
 def test_send_metrics_success():
     service = MonitoringService()
@@ -187,3 +222,30 @@ def test_connection_recovery():
     assert first_result is False
     assert second_result is True
     assert service.connection_status == "CONNECTED"
+
+def test_metrics_loss_detection():
+    service = MonitoringService()
+    failed_requests = 0
+    total_requests = 5
+    with patch(
+        "src.monitoring.service.requests.post",
+        side_effect=[
+            Mock(status_code=200),
+            ConnectionError("Server unavailable"),
+            ConnectionError("Server unavailable"),
+            Mock(status_code=200),
+            Mock(status_code=200)
+        ]
+    ):
+        for _ in range(total_requests):
+            result = service.send_metrics({"cpu_usage": 45.0})
+            if not result:
+                failed_requests += 1
+    success_requests = total_requests - failed_requests
+    loss_rate = failed_requests / total_requests * 100
+    print(f"\nTotal requests: {total_requests}")
+    print(f"Successful requests: {success_requests}")
+    print(f"Failed requests: {failed_requests}")
+    print(f"Loss rate: {loss_rate:.2f}%")
+    assert failed_requests == 2
+    assert loss_rate == 40.0
